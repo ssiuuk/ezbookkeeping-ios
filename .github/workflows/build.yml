@@ -142,12 +142,28 @@ jobs:
           cache: npm
           cache-dependency-path: server/package-lock.json
 
+      - name: Start a stand-in OpenID Connect provider
+        # signs in as demo@example.com, like Pocket ID would (a copy of the Android app's script)
+        env:
+          BROWSER_BASE: http://localhost:9000
+        run: nohup python3 scripts/mock-oidc-provider.py > "$RUNNER_TEMP/oidc.log" 2>&1 &
+
       - name: Build and start the test server
         # the fork's own server, so books, projects and merchants can be tested
         working-directory: server
         env:
           NODE_OPTIONS: --max-old-space-size=4096
           EBK_USER_ENABLE_REGISTER: 'true'
+          # sign-in through the provider above
+          EBK_SERVER_ROOT_URL: http://localhost:8080/
+          EBK_AUTH_ENABLE_OAUTH2_AUTH: 'true'
+          EBK_AUTH_OAUTH2_PROVIDER: oidc
+          EBK_AUTH_OAUTH2_CLIENT_ID: ezbookkeeping
+          EBK_AUTH_OAUTH2_CLIENT_SECRET: test-secret
+          EBK_AUTH_OAUTH2_PROXY: none
+          EBK_AUTH_OIDC_PROVIDER_BASE_URL: http://localhost:9000
+          EBK_AUTH_ENABLE_OIDC_DISPLAY_NAME: 'true'
+          EBK_AUTH_OIDC_CUSTOM_DISPLAY_NAME: Pocket ID
         run: |
           npm ci
           npm run build
@@ -216,7 +232,9 @@ jobs:
 
       - name: Show the test server log
         if: always()
-        run: tail -n 200 "$RUNNER_TEMP/server/server.log" || true
+        run: |
+          tail -n 200 "$RUNNER_TEMP/server/server.log" || true
+          tail -n 50 "$RUNNER_TEMP/oidc.log" || true
 
       - name: Upload screenshots
         if: always()

@@ -64,12 +64,23 @@ final class ScreenshotTests: XCTestCase {
         }
 
         try waitFor(loginName, "sign-in form")
+        // the test server signs in through a stand-in OpenID Connect provider named Pocket ID
+        let providerButton = try waitFor(app.buttons["oauth2_sign_in_button"], "Sign in with Pocket ID")
+        XCTAssertTrue(providerButton.label.contains("Pocket ID"), providerButton.label)
         settle()
         shot("02-sign-in")
-        try type("demo", into: loginName)
-        try type("demo123456\n", into: app.secureTextFields["password"])
 
         let overviewTab = app.tabBars.buttons["Overview"]
+        try signInWithProvider(providerButton, until: overviewTab)
+
+        // sign out, and carry on with the password
+        try tap(app.tabBars.buttons["More"], "More tab")
+        try tap(app.buttons["settings"], "Settings")
+        try tap(app.buttons["sign_out"], "Sign out")
+        try tap(app.alerts.buttons["Sign out"], "Sign out in the alert")
+        try waitFor(loginName, "sign-in form after signing out")
+        try type("demo", into: loginName)
+        try type("demo123456\n", into: app.secureTextFields["password"])
 
         if !overviewTab.waitForExistence(timeout: 20) && app.buttons["sign_in_button"].exists {
             try tap(app.buttons["sign_in_button"], "Sign in button")
@@ -296,6 +307,29 @@ final class ScreenshotTests: XCTestCase {
         }
 
         throw WalkthroughError(description: "The \(row) list didn't open")
+    }
+
+    /// Signs in through the provider. Its user has the demo account's email, so the first time (not on a retried
+    /// run against the same server) the account's password links the two.
+    private func signInWithProvider(_ button: XCUIElement, until signedIn: XCUIElement) throws {
+        try tap(button, "Sign in with Pocket ID")
+        let linkPassword = app.secureTextFields["link_password"]
+        let deadline = Date().addingTimeInterval(60)
+
+        while Date() < deadline && !linkPassword.exists && !signedIn.exists {
+            dismissSystemPrompts()
+            Thread.sleep(forTimeInterval: 1)
+        }
+
+        if linkPassword.exists {
+            XCTAssertTrue(element(containing: "Pocket ID matches the account demo").exists)
+            settle()
+            shot("02a-link-pocket-id")
+            try type("demo123456", into: linkPassword)
+            try tap(app.buttons["sign_in_button"], "Link and sign in")
+        }
+
+        try waitFor(signedIn, "tab bar after signing in with Pocket ID")
     }
 
     private func choose(_ row: String, _ title: String, screenshot: String? = nil) throws {

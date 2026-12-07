@@ -1,6 +1,8 @@
+import AuthenticationServices
 import SwiftUI
 
-/// Native sign-in with username and password, including the two-factor step.
+/// Native sign-in with username and password, including the two-factor step, and sign-in through the
+/// server's OAuth 2.0 / OIDC provider (such as Pocket ID) in a web authentication session.
 struct LoginView: View {
     let server: Server
 
@@ -14,12 +16,21 @@ struct LoginView: View {
     @State private var error: String?
     @State private var internalAuth = true
     @State private var showingWebSignIn = false
+    /// The provider's name when the server signs in through one, such as Pocket ID
+    @State private var oauth2Name: String?
+    /// The provider's sign-in, waiting for the password of the account it matches
+    @State private var link: (signIn: OAuth2SignIn, token: String, userName: String)?
+    @State private var linkPassword = ""
+    @State private var linkPasscode = ""
     @FocusState private var focused: Field?
+    @Environment(\.webAuthenticationSession) private var webAuthenticationSession
 
     private enum Field {
         case loginName
         case password
         case passcode
+        case linkPassword
+        case linkPasscode
     }
 
     var body: some View {
@@ -39,7 +50,27 @@ struct LoginView: View {
                 .padding(.vertical, 6)
             }
 
-            if twoFactorToken != nil {
+            if let link, let oauth2Name {
+                Section {
+                    SecureField("Password", text: $linkPassword)
+                        .textContentType(.password)
+                        .focused($focused, equals: .linkPassword)
+                        .submitLabel(.next)
+                        .onSubmit { focused = .linkPasscode }
+                        .accessibilityIdentifier("link_password")
+
+                    SecureField("Two-factor code (if turned on)", text: $linkPasscode)
+                        .keyboardType(.numberPad)
+                        .textContentType(.oneTimeCode)
+                        .focused($focused, equals: .linkPasscode)
+                        .accessibilityIdentifier("link_passcode")
+                } header: {
+                    Text("Link your account")
+                } footer: {
+                    Text("\(oauth2Name) matches the account \(link.userName) on this server. Enter that account's password once to link them.")
+                        .accessibilityIdentifier("link_description")
+                }
+            } else if twoFactorToken != nil {
                 Section {
                     SecureField("Passcode", text: $passcode)
                         .keyboardType(.numberPad)
@@ -85,11 +116,11 @@ struct LoginView: View {
                 }
             }
 
-            if internalAuth || twoFactorToken != nil {
+            if internalAuth || twoFactorToken != nil || link != nil {
                 Section {
                     HStack {
                         Button(action: submit) {
-                            Text(twoFactorToken == nil ? String(localized: "Sign in") : String(localized: "Verify"))
+                            Text(link != nil ? String(localized: "Link and sign in") : twoFactorToken == nil ? String(localized: "Sign in") : String(localized: "Verify"))
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
@@ -101,6 +132,20 @@ struct LoginView: View {
                                 .padding(.leading, 8)
                         }
                     }
+                }
+            }
+
+            if let oauth2Name, link == nil, twoFactorToken == nil {
+                Section {
+                    Button {
+                        startOAuth2SignIn()
+                    } label: {
+                        Label("Sign in with \(oauth2Name)", systemImage: "person.badge.key")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(busy)
+                    .accessibilityIdentifier("oauth2_sign_in_button")
                 }
             }
 
@@ -129,12 +174,108 @@ struct LoginView: View {
 
             if let info = try? await APIClient.checkServer(server.url) {
                 internalAuth = info.internalAuth
+                oauth2Name = info.oauth2 ? info.oauth2Name(languageTag: LoginView.serverLanguageTag) : nil
+            }
+        }
+    }
+
+    /// The app's language as the server names it, for the provider's display name.
+    private static var serverLanguageTag: String {
+        let tag = Bundle.main.preferredLocalizations.first ?? "en"
+        return tag == "pt" ? "pt-BR" : tag
+    }
+
+    private func startOAuth2SignIn() {
+        guard !busy else {
+            return
+        }
+
+        let signIn = OAuth2SignIn(serverURL: server.url)
+        busy = true
+        error = nil
+
+        Task {
+            do {
+                // an ephemeral session asks no "wants to sign in" question; passkeys work in it
+                let callback = try await webAuthenticationSession.authenticate(
+                    using: signIn.loginURL,
+                    callbackURLScheme: OAuth2SignIn.callbackScheme,
+                    preferredBrowserSession: .ephemeral)
+
+                switch OAuth2SignIn.Answer(url: callback, expecting: signIn) {
+                case .signedIn(let token):
+                    authorizeOAuth2(signIn: signIn, token: token, password: nil, passcode: nil)
+                case .link(let token, let userName):
+                    busy = false
+                    link = (signIn, token, userName)
+                    focused = .linkPassword
+                case .failed(let message):
+                    busy = false
+                    error = message
+                case .notStartedHere:
+                    busy = false
+                    error = String(localized: "This sign-in wasn't started here or took too long. Please try again.")
+                }
+            } catch let sessionError as ASWebAuthenticationSessionError where sessionError.code == .canceledLogin {
+                busy = false
+            } catch {
+                busy = false
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func submitLink() {
+        guard let link else {
+            return
+        }
+
+        let code = linkPasscode.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !linkPassword.isEmpty else {
+            error = String(localized: "Enter your password")
+            return
+        }
+
+        guard code.isEmpty || code.count == 6 else {
+            error = String(localized: "Enter the 6-digit code from your authenticator app.")
+            return
+        }
+
+        authorizeOAuth2(signIn: link.signIn, token: link.token, password: linkPassword, passcode: code.isEmpty ? nil : code)
+    }
+
+    private func authorizeOAuth2(signIn: OAuth2SignIn, token: String, password: String?, passcode: String?) {
+        busy = true
+        error = nil
+        let client = APIClient(baseURL: server.url, token: token, bookId: nil)
+        var body: [String: Any] = ["appVerifier": signIn.verifier]
+        body["password"] = password
+        body["passcode"] = passcode
+
+        Task {
+            do {
+                let response = try await client.post("oauth2/authorize.json", body: body)
+                busy = false
+                finish(JSONObject(response))
+            } catch {
+                busy = false
+                // the server takes one try per sign-in: start again from the provider
+                link = nil
+                linkPassword = ""
+                linkPasscode = ""
+                self.error = error.localizedDescription
             }
         }
     }
 
     private func submit() {
         guard !busy else {
+            return
+        }
+
+        if link != nil {
+            submitLink()
             return
         }
 
