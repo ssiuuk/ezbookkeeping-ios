@@ -59,8 +59,11 @@ struct OAuth2SignIn {
         case notStartedHere
 
         init(url: URL, expecting signIn: OAuth2SignIn) {
-            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            let value = { (name: String) in items.first { $0.name == name }?.value ?? "" }
+            // the server writes the query as a form (Go's url.Values), where a space is "+"
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQueryItems ?? []
+            let value = { (name: String) in
+                (items.first { $0.name == name }?.value ?? "").replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? ""
+            }
 
             guard url.scheme == OAuth2SignIn.callbackScheme, value("clientSessionId") == signIn.clientSessionId else {
                 self = .notStartedHere
