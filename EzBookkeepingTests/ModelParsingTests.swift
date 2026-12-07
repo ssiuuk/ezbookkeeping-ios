@@ -189,6 +189,35 @@ final class ModelParsingTests: XCTestCase {
         XCTAssertNil(ServerInfo.parse(script: "<html>not a server</html>"))
     }
 
+    func testServerSettingsNameTheOAuth2Provider() {
+        let script = "window.EZBOOKKEEPING_SERVER_SETTINGS={};\nconst _=window.EZBOOKKEEPING_SERVER_SETTINGS;\n_['o']=1;\n_['op']='oidc';\n_['ocn']={\n'default':'Pocket ID',\n'zh-Hans':'Pocket \\'ID\\' 登录'\n};\n_['m']='openstreetmap';\n"
+        let info = ServerInfo.parse(script: script)
+        XCTAssertEqual(info?.oauth2Provider, "oidc")
+        XCTAssertEqual(info?.oauth2Name(languageTag: "de"), "Pocket ID")
+        XCTAssertEqual(info?.oauth2Name(languageTag: "zh-Hans"), "Pocket 'ID' 登录")
+
+        var github = ServerInfo()
+        github.oauth2Provider = "github"
+        XCTAssertEqual(github.oauth2Name(languageTag: "en"), "GitHub")
+        XCTAssertEqual(ServerInfo().oauth2Name(languageTag: "en"), "OpenID Connect")
+    }
+
+    func testOAuth2SignInChallengeIsPKCES256() {
+        // base64url(SHA-256(verifier)), checked against Python's hashlib
+        XCTAssertEqual(OAuth2SignIn.challenge(for: "dBjftJeZ4CVP-mJ92K9qkk1Hfy8Se3IL4n5ZEnb-wBc"), "uoLq1LGAK_i1c8DoKW8FDu3lbkMKYH5qi6iqJ0ExjbQ")
+
+        let signIn = OAuth2SignIn(serverURL: "http://localhost:8080")
+        let url = URLComponents(url: signIn.loginURL, resolvingAgainstBaseURL: false)
+        XCTAssertEqual(url?.path, "/oauth2/login")
+        XCTAssertEqual(url?.queryItems?.first { $0.name == "platform" }?.value, "app")
+        XCTAssertEqual(url?.queryItems?.first { $0.name == "app_challenge" }?.value, OAuth2SignIn.challenge(for: signIn.verifier))
+
+        let answer = OAuth2SignIn.Answer(url: URL(string: "ezbookkeeping://oauth2_callback?clientSessionId=\(signIn.clientSessionId)&provider=oidc&token=abc%2Bdef&userName=demo")!, expecting: signIn)
+        XCTAssertEqual(answer, .link(token: "abc+def", userName: "demo"))
+        XCTAssertEqual(OAuth2SignIn.Answer(url: URL(string: "ezbookkeeping://oauth2_callback?clientSessionId=other&token=abc")!, expecting: signIn), .notStartedHere)
+        XCTAssertEqual(OAuth2SignIn.Answer(url: URL(string: "ezbookkeeping://oauth2_callback?clientSessionId=\(signIn.clientSessionId)&errorCode=217002&errorMessage=bad+request")!, expecting: signIn), .failed("bad request"))
+    }
+
     func testServerAddressIsNormalised() {
         XCTAssertEqual(Server.normalizeURL("money.example.com"), "https://money.example.com")
         XCTAssertEqual(Server.normalizeURL(" http://192.168.1.10:8080/ "), "http://192.168.1.10:8080")

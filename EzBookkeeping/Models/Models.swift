@@ -391,6 +391,32 @@ struct ServerInfo: Equatable {
     var oauth2 = false
     var register = false
     var pictures = true
+    /// oidc, nextcloud, gitea or github
+    var oauth2Provider = ""
+    /// The name the server gives its OIDC provider (such as Pocket ID), by language tag and "default".
+    var oauth2DisplayNames: [String: String] = [:]
+
+    /// The provider's name for the "Sign in with ..." button, in the given language where the server has one.
+    func oauth2Name(languageTag: String) -> String {
+        if let name = oauth2DisplayNames[languageTag], !name.isEmpty {
+            return name
+        }
+
+        if let name = oauth2DisplayNames["default"], !name.isEmpty {
+            return name
+        }
+
+        switch oauth2Provider {
+        case "nextcloud":
+            return "Nextcloud"
+        case "gitea":
+            return "Gitea"
+        case "github":
+            return "GitHub"
+        default:
+            return "OpenID Connect"
+        }
+    }
 
     /// Reads flags written like `EZBOOKKEEPING_SERVER_SETTINGS['a']=1`.
     static func parse(script: String) -> ServerInfo? {
@@ -403,7 +429,71 @@ struct ServerInfo: Equatable {
         info.oauth2 = flag(script, "o", fallback: false)
         info.register = flag(script, "r", fallback: false)
         info.pictures = flag(script, "p", fallback: true)
+        info.oauth2Provider = string(script, "op") ?? ""
+        info.oauth2DisplayNames = strings(script, "ocn")
         return info
+    }
+
+    private static let quoted = "'((?:[^'\\\\]|\\\\.)*)'"
+
+    /// Reads a setting written like `_['op']='oidc'`.
+    static func string(_ script: String, _ key: String) -> String? {
+        let pattern = "\\[\\s*'" + key + "'\\s*\\]\\s*=\\s*" + quoted
+
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: script, range: NSRange(script.startIndex..., in: script)),
+              let range = Range(match.range(at: 1), in: script) else {
+            return nil
+        }
+
+        return unescape(String(script[range]))
+    }
+
+    /// Reads a setting written like `_['ocn']={'default':'Pocket ID', 'zh-Hans':'...'}`.
+    static func strings(_ script: String, _ key: String) -> [String: String] {
+        let pattern = "\\[\\s*'" + key + "'\\s*\\]\\s*=\\s*\\{((?:[^'}]|" + quoted + ")*)\\}"
+
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: script, range: NSRange(script.startIndex..., in: script)),
+              let range = Range(match.range(at: 1), in: script),
+              let pairRegex = try? NSRegularExpression(pattern: quoted + "\\s*:\\s*" + quoted) else {
+            return [:]
+        }
+
+        let block = String(script[range])
+        var values: [String: String] = [:]
+
+        for pair in pairRegex.matches(in: block, range: NSRange(block.startIndex..., in: block)) {
+            if let keyRange = Range(pair.range(at: 1), in: block), let valueRange = Range(pair.range(at: 2), in: block) {
+                values[unescape(String(block[keyRange]))] = unescape(String(block[valueRange]))
+            }
+        }
+
+        return values
+    }
+
+    private static func unescape(_ value: String) -> String {
+        var result = ""
+        var escaped = false
+
+        for character in value {
+            if escaped {
+                switch character {
+                case "n": result.append("\n")
+                case "r": result.append("\r")
+                case "t": result.append("\t")
+                default: result.append(character)
+                }
+
+                escaped = false
+            } else if character == "\\" {
+                escaped = true
+            } else {
+                result.append(character)
+            }
+        }
+
+        return result
     }
 
     private static func flag(_ script: String, _ key: String, fallback: Bool) -> Bool {
