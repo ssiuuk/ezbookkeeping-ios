@@ -75,6 +75,7 @@ final class ScreenshotTests: XCTestCase {
 
         // sign out, and carry on with the password
         try tap(app.tabBars.buttons["More"], "More tab")
+        try tap(app.buttons["settings"], "Settings")
         try tap(app.buttons["sign_out"], "Sign out")
         try tap(app.alerts.buttons["Sign out"], "Sign out in the alert")
         try waitFor(loginName, "sign-in form after signing out")
